@@ -1140,6 +1140,15 @@
     const CAT_BY_KEY = Object.fromEntries(CATEGORIES.map(c => [c.key, c]));
     // Utility categories that the rent settlement deducts.
     const UTILITY_CATS = ['electric', 'gas', 'water'];
+    // Categories settled through the monthly rent transfer instead of the split.
+    const RENT_ONLY_CATS = ['electric', 'gas', 'water', 'netflix'];
+    // From data.rentOnlyAfter (a date) on, utility and Netflix expenses are kept
+    // only as records for the rent card and are left out of the balance. Earlier
+    // ones were already split and reimbursed, so they stay in.
+    function isRentOnly(data, e) {
+        return Boolean(data && data.rentOnlyAfter && e && e.type === 'expense'
+            && RENT_ONLY_CATS.includes(categoryOf(e)) && (e.date || '') > data.rentOnlyAfter);
+    }
 
     // Best-effort auto-categorise (items with no category, or a category
     // key from the older, longer list such as 'utility' or 'subsc').
@@ -1424,6 +1433,7 @@
         ref.on('value', (snap) => {
             const v = snap.val();
             if (v) applyRemote(v);
+            migrateRentOnlyIfNeeded(); // utilities/Netflix → rent card only (once)
             state.syncStatus = 'online';
             render();
         }, (err) => {
@@ -1587,6 +1597,7 @@
         (data.participants || []).forEach(p => { balances[p.id] = 0; });
 
         (data.expenses || []).forEach(e => {
+            if (isRentOnly(data, e)) return;
             const sign = e.type === 'income' ? -1 : 1;
             // Money paid out by paidBy
             if (e.type === 'transfer') {
@@ -1612,6 +1623,12 @@
         Object.keys(balances).forEach(k => {
             balances[k] = roundForCurrency(balances[k], data.currency);
         });
+        // Between two people, a 1-yen leftover from odd-yen splits is settled.
+        const ids = Object.keys(balances);
+        if (ids.length === 2 && (CURRENCIES[data.currency] || CURRENCIES.JPY).decimals === 0
+            && ids.every(k => Math.abs(balances[k]) <= 1)) {
+            ids.forEach(k => { balances[k] = 0; });
+        }
         return balances;
     }
 
@@ -1769,6 +1786,7 @@
         return {
             id: 'tc_kuma',
             importedFrom: KUMA_IMPORT_KEY,
+            rentOnlyAfter: lastSettlementDate(settlements),
             name: 'くまちゃん生活',
             emoji: '🐻',
             description: 'Tricountから移行',
@@ -1783,6 +1801,26 @@
             createdAt: Date.now(),
             updatedAt: Date.now(),
         };
+    }
+
+    function lastSettlementDate(settlements) {
+        return (settlements || []).map(x => x.date || '').sort().pop() || '0000-00-00';
+    }
+
+    // Notebooks imported before rent-only existed get the cut-off once: the last
+    // reimbursement date, since everything up to it was already settled.
+    function migrateRentOnlyIfNeeded() {
+        const tc = state.tricounts.find(t => t && t.importedFrom === KUMA_IMPORT_KEY);
+        if (!tc || tc.rentOnlyAfter) return;
+        db.ref(SHARED_PATH).transaction((curr) => {
+            if (!curr || !Array.isArray(curr.tricounts)) return; // abort, nothing loaded
+            const t = curr.tricounts.find(x => x && x.importedFrom === KUMA_IMPORT_KEY);
+            if (!t || t.rentOnlyAfter) return;
+            t.rentOnlyAfter = lastSettlementDate(t.settlements);
+            t.updatedAt = Date.now();
+            curr.updatedAt = Date.now();
+            return curr;
+        }).catch((e) => console.error('rent-only migration failed', e));
     }
 
     // Written in a transaction keyed on importedFrom, so it can never duplicate.
@@ -1967,9 +2005,7 @@
     }
 
     function renderAnalysis(data) {
-        const months = (data.expenses || []).filter(e => e.type === 'expense').map(e => monthKey(e.date)).filter(Boolean);
-        const defaultM = months.length ? months.sort().slice(-1)[0] : monthKey(todayISO());
-        if (!state.viewMonth) state.viewMonth = defaultM;
+        if (!state.viewMonth) state.viewMonth = monthKey(todayISO()); // always open on this month
         const vm = state.viewMonth;
         const inMonth = (data.expenses || []).filter(e => e.type === 'expense' && monthKey(e.date) === vm);
         const prevM = shiftMonth(vm, -1);
@@ -2082,7 +2118,7 @@
                     ${line('光熱費 ÷ 2', '−' + escapeHtml(formatMoney(r.utilities / 2, cur)))}
                     ${line('Netflix月額 ÷ 2', '+' + escapeHtml(formatMoney(r.netflix / 2, cur)))}
                 </div>
-                <div class="helper" style="margin-top:8px;">その月の日付で記録した「電気・ガス・水道」の支出を自動で合計します。家賃とNetflix月額は ⚙ 設定で変更できます。</div>
+                <div class="helper" style="margin-top:8px;">その月の日付で記録した「電気・ガス・水道」の支出を自動で合計します。電気・ガス・水道・Netflixはこの振込で精算するので、割り勘の残高には入りません。家賃とNetflix月額は ⚙ 設定で変更できます。</div>
             </div>`;
     }
 
@@ -2196,6 +2232,8 @@
                         <span class="sync-pill ${syncCls}"><span class="dot"></span>${escapeHtml(syncText)}</span>
                         <span style="font-size:12px; color: var(--text-secondary);">${(data.participants || []).length}人 · ${(data.expenses || []).length}件</span>
                     </div>
+                    ${renderRent(data)}
+
                     <div class="balance-card">
                         <div class="balance-title">あなたの残高</div>
                         <div class="balance-headline" style="color:${myBalance > 0.01 ? 'var(--success)' : myBalance < -0.01 ? 'var(--danger)' : 'var(--text)'}">${escapeHtml(headline)}</div>
@@ -2209,8 +2247,6 @@
                             </div>
                         ` : ''}
                     </div>
-
-                    ${renderRent(data)}
 
                     ${renderAnalysis(data)}
 
@@ -2239,7 +2275,9 @@
             meta = `${nameOf(data, e.paidBy)} → ${recipient ? nameOf(data, recipient.participantId) : '?'}`;
         } else {
             const involved = (e.splits || []).length;
-            meta = `${nameOf(data, e.paidBy)}が払い · ${involved}人で割り勘`;
+            meta = isRentOnly(data, e)
+                ? `${nameOf(data, e.paidBy)}が払い · 家賃精算で計算`
+                : `${nameOf(data, e.paidBy)}が払い · ${involved}人で割り勘`;
         }
         return `
             <div class="expense-row pressable" data-action="open-expense" data-id="${escapeAttr(e.id)}">
@@ -2509,6 +2547,13 @@
                     ${warn}
                 </div>
             `;
+        }
+
+        if (isRentOnly(data, { type: draft.type, category: draft.category, title: draft.title, date: draft.date })) {
+            splitSection = `
+                <div class="form-section">
+                    <div class="helper">このカテゴリは家賃精算で計算するので、割り勘の残高には入りません。</div>
+                </div>`;
         }
 
         const catGrid = draft.type === 'transfer' ? '' : `
@@ -2809,7 +2854,7 @@
                 <p style="margin-bottom:12px;">シェアからリンクを送るだけ。受け取った人が開いた瞬間から、同じデータが全デバイスで自動同期される。「同期ID」や「参加」操作は一切不要。Firebase経由で常時バックアップされ、端末のローカルキャッシュにも保存されるからデータは消えない。</p>
 
                 <p style="color:var(--text); font-weight:600;">🏠 家賃精算</p>
-                <p style="margin-bottom:12px;">振込額（Tatsu → Rebecca）＝ 家賃負担 −（その月の電気＋ガス＋水道）÷ 2 ＋ Netflix月額 ÷ 2。その月の日付で記録した電気・ガス・水道を自動で合計し、水道の請求がない月は0で計算する。家賃負担とNetflix月額は ⚙ 設定で変えられる。</p>
+                <p style="margin-bottom:12px;">振込額（Tatsu → Rebecca）＝ 家賃負担 −（その月の電気＋ガス＋水道）÷ 2 ＋ Netflix月額 ÷ 2。その月の日付で記録した電気・ガス・水道を自動で合計し、水道の請求がない月は0で計算する。家賃負担とNetflix月額は ⚙ 設定で変えられる。電気・ガス・水道・Netflixは家賃精算だけで扱い、割り勘の残高には入らない（Tricountで精算済みの過去分を除く）。</p>
 
                 <p style="color:var(--text); font-weight:600;">⚖️ 残高</p>
                 <p>各メンバーの残高（プラス=もらえる、マイナス=払う）と、最少回数の精算プランを自動計算するよ。</p>
@@ -2892,7 +2937,7 @@
             const paidByEl = app.querySelector('[data-field="paidBy"]');
             if (paidByEl) paidByEl.addEventListener('change', () => { draft.paidBy = paidByEl.value; });
             const dateEl = app.querySelector('[data-field="date"]');
-            if (dateEl) dateEl.addEventListener('change', () => { draft.date = dateEl.value; });
+            if (dateEl) dateEl.addEventListener('change', () => { draft.date = dateEl.value; render(); });
             // Custom split amounts
             app.querySelectorAll('[data-split-amount]').forEach(el => {
                 el.addEventListener('input', () => {
