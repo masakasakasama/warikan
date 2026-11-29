@@ -2111,14 +2111,11 @@
                 <div class="balance-title" style="margin-bottom:2px; text-transform:none;">振込額（${who}）</div>
                 <div class="balance-headline">${escapeHtml(formatMoney(r.transfer, cur))}</div>
                 <div class="balance-list">
-                    ${line('家賃（Tatsu負担）', escapeHtml(formatMoney(r.base, cur)))}
                     ${line('電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
                     ${line('ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
                     ${line('水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
-                    ${line('光熱費 ÷ 2', '−' + escapeHtml(formatMoney(r.utilities / 2, cur)))}
-                    ${line('Netflix月額 ÷ 2', '+' + escapeHtml(formatMoney(r.netflix / 2, cur)))}
                 </div>
-                <div class="helper" style="margin-top:8px;">その月の日付で記録した「電気・ガス・水道」の支出を自動で合計します。電気・ガス・水道・Netflixはこの振込で精算するので、割り勘の残高には入りません。家賃とNetflix月額は ⚙ 設定で変更できます。</div>
+                <div class="helper" style="margin-top:8px;">家賃と電気・ガス・水道・Netflixは、この振込でまとめて精算します。</div>
             </div>`;
     }
 
