@@ -669,6 +669,8 @@
             font-variant-numeric: tabular-nums;
         }
 
+        .rent-note { font-size: 12px; color: var(--text-tertiary); }
+
         /* Balance summary */
         .balance-card {
             background: var(--bg-elev);
@@ -1127,40 +1129,36 @@
 
     // Spending categories (key, label, emoji, chart colour).
     const CATEGORIES = [
-        { key: 'food',     label: '食費',   emoji: '🍚', color: '#f97316' },
-        { key: 'cafe',     label: 'カフェ', emoji: '☕', color: '#d97706' },
-        { key: 'shopping', label: '買い物', emoji: '🛍️', color: '#ec4899' },
-        { key: 'utility',  label: '光熱費', emoji: '💡', color: '#eab308' },
-        { key: 'rent',     label: '家賃',   emoji: '🏠', color: '#8b5cf6' },
-        { key: 'furniture',label: '家具',   emoji: '🛋️', color: '#a855f7' },
-        { key: 'transit',  label: '交通',   emoji: '🚃', color: '#14b8a6' },
-        { key: 'fun',      label: '娯楽',   emoji: '🎮', color: '#06b6d4' },
-        { key: 'subsc',    label: 'サブスク', emoji: '📺', color: '#3b82f6' },
-        { key: 'insurance',label: '保険',   emoji: '🛡️', color: '#64748b' },
-        { key: 'medical',  label: '医療',   emoji: '🏥', color: '#22c55e' },
-        { key: 'other',    label: 'その他', emoji: '📦', color: '#9ca3af' },
+        { key: 'electric', label: '電気',    emoji: '💡', color: '#eab308' },
+        { key: 'gas',      label: 'ガス',    emoji: '🔥', color: '#f97316' },
+        { key: 'water',    label: '水道',    emoji: '💧', color: '#3b82f6' },
+        { key: 'netflix',  label: 'Netflix', emoji: '📺', color: '#ef4444' },
+        { key: 'food',     label: '食費',    emoji: '🍚', color: '#22c55e' },
+        { key: 'travel',   label: '旅行',    emoji: '✈️', color: '#8b5cf6' },
+        { key: 'other',    label: 'その他',  emoji: '📦', color: '#9ca3af' },
     ];
     const CAT_BY_KEY = Object.fromEntries(CATEGORIES.map(c => [c.key, c]));
+    // Utility categories that the rent settlement deducts.
+    const UTILITY_CATS = ['electric', 'gas', 'water'];
 
-    // Best-effort auto-categorise (used for legacy items with no category).
+    // Best-effort auto-categorise (items with no category, or a category
+    // key from the older, longer list such as 'utility' or 'subsc').
     function inferCategory(title) {
         const t = (title || '').toLowerCase();
         const has = (...ws) => ws.some(w => t.includes(w));
-        if (has('電気', 'ガス', '水道', '光熱')) return 'utility';
-        if (has('netflix', 'spotify', 'youtube', 'サブスク', 'amazon prime', 'prime')) return 'subsc';
-        if (has('家賃', 'rent')) return 'rent';
-        if (has('引っ越し', '引越', '家具', 'テレビ', 'カーテン', 'ikea', 'ソファ', '机', '台')) return 'furniture';
-        if (has('保険')) return 'insurance';
-        if (has('pasmo', 'suica', '電車', 'バス', 'タクシー', '交通', '新幹線')) return 'transit';
-        if (has('スーパー', 'マイバスケット', 'amazon', '買い物', 'コンビニ')) return 'shopping';
-        if (has('カフェ', 'スタバ', 'コーヒー', 'cafe', 'starbucks')) return 'cafe';
-        if (has('食', 'ランチ', 'ディナー', 'レストラン', '居酒屋', 'ご飯', 'ごはん')) return 'food';
-        if (has('映画', 'ゲーム', 'デート', '旅行', 'カラオケ')) return 'fun';
-        if (has('病院', '薬', '医療', 'クリニック', 'メガネ', '眼鏡')) return 'medical';
+        if (has('電気')) return 'electric';
+        if (has('ガス')) return 'gas';
+        if (has('水道')) return 'water';
+        if (has('netflix', 'ネトフリ')) return 'netflix';
+        if (has('ホテル', '旅行', '旅館', '宿', '新幹線', '飛行機', 'trip', 'hotel')) return 'travel';
+        if (has('食', 'ランチ', 'ディナー', 'レストラン', '居酒屋', 'ご飯', 'ごはん', 'スーパー', 'マイバスケット', 'カフェ', 'スタバ')) return 'food';
         return 'other';
     }
+    function normCategory(key, title) {
+        return (key && CAT_BY_KEY[key]) ? key : inferCategory(title);
+    }
     function categoryOf(e) {
-        return (e && e.category && CAT_BY_KEY[e.category]) ? e.category : inferCategory(e && e.title);
+        return normCategory(e && e.category, e && e.title);
     }
     function monthKey(d) { return (d || '').slice(0, 7); }
     function shiftMonth(ym, delta) {
@@ -1207,6 +1205,7 @@
         sharedRef: null,        // the single global Firebase ref
         suppressSync: false,    // prevent write-loop on remote update
         viewMonth: null,        // 'YYYY-MM' for the analysis card
+        userEmail: null,        // signed-in Google account (lower-case)
     };
 
     // ------------------------------------------------------------------
@@ -1318,6 +1317,8 @@
         if (!tc) return null;
         const saved = state.me[tc.id];
         if (saved && (tc.participants || []).some(p => p.id === saved)) return saved;
+        const byEmail = state.userEmail && (tc.participants || []).find(p => p.email && p.email.toLowerCase() === state.userEmail);
+        if (byEmail) return byEmail.id;
         return (tc.participants && tc.participants[0]) ? tc.participants[0].id : null;
     }
     function setMyId(tcId, pid) {
@@ -1708,6 +1709,101 @@
         });
     }
 
+    // ------------------------------------------------------------------
+    // Tricount「くまちゃん生活」からの移行
+    // The history is pasted in by a signed-in user and written straight to the
+    // protected database. It is never embedded here: this page is public.
+    // ------------------------------------------------------------------
+    const KUMA_IMPORT_KEY = 'tricount-kuma';
+    const KUMA_TATSU = 'p_tatsu';
+    const KUMA_REBECCA = 'p_rebecca';
+
+    // CSV: 日付,タイトル,金額,支払者[,負担]
+    //  - 支払者: Tatsu / Rebecca。タイトルが Reimbursement の行は送金で、
+    //    「Rebecca→」は Rebecca から Tatsu へ、「Tatsu→」はその逆。
+    //  - 負担（任意）: 空欄なら折半。「Rebecca全額」「Tatsu全額」で全額その人の負担。
+    function buildKumaTricount(csvText, rent) {
+        const who = (v) => {
+            const t = String(v || '').trim().toLowerCase();
+            if (t.startsWith('rebecca')) return KUMA_REBECCA;
+            if (t.startsWith('tatsu')) return KUMA_TATSU;
+            return null;
+        };
+        const other = (id) => id === KUMA_TATSU ? KUMA_REBECCA : KUMA_TATSU;
+        const expenses = [], settlements = [];
+        let oddFlip = false; // odd-yen splits alternate who takes the extra yen, so rounding cancels out
+        const lines = String(csvText || '').replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean);
+        lines.forEach((line, i) => {
+            const cols = line.split(',').map(c => c.trim());
+            if (i === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(cols[0])) return; // header row
+            const [date, title, amountStr, payer, share] = cols;
+            const amount = Number(String(amountStr || '').replace(/[¥,\s]/g, ''));
+            const from = who(payer);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !title || !(amount > 0) || !from) {
+                throw new Error((i + 1) + '行目を読めません: ' + line);
+            }
+            if (/^reimbursement$/i.test(title)) {
+                settlements.push({ id: 's_kuma_' + i, date, amount, from, to: other(from) });
+                return;
+            }
+            let splits;
+            const fullFor = share ? who(share) : null;
+            if (share && !fullFor) throw new Error((i + 1) + '行目の負担欄を読めません: ' + share);
+            if (fullFor) {
+                splits = [
+                    { participantId: KUMA_TATSU, amount: fullFor === KUMA_TATSU ? amount : 0 },
+                    { participantId: KUMA_REBECCA, amount: fullFor === KUMA_REBECCA ? amount : 0 },
+                ];
+            } else {
+                const eq = distributeEqually(amount, 2, 'JPY');
+                if (amount % 2 === 1) { if (oddFlip) eq.reverse(); oddFlip = !oddFlip; }
+                splits = [{ participantId: KUMA_TATSU, amount: eq[0] }, { participantId: KUMA_REBECCA, amount: eq[1] }];
+            }
+            expenses.push({
+                id: 'e_kuma_' + i, type: 'expense', title, amount, paidBy: from, date, splits,
+                category: inferCategory(title),
+                createdAt: Date.parse(date + 'T12:00:00') + i, // keeps CSV order within a day
+            });
+        });
+        if (!expenses.length && !settlements.length) throw new Error('取り込む行がありません');
+        return {
+            id: 'tc_kuma',
+            importedFrom: KUMA_IMPORT_KEY,
+            name: 'くまちゃん生活',
+            emoji: '🐻',
+            description: 'Tricountから移行',
+            currency: 'JPY',
+            participants: [
+                { id: KUMA_TATSU, name: 'Tatsu', email: ALLOWED_EMAILS[0] },
+                { id: KUMA_REBECCA, name: 'Rebecca', email: ALLOWED_EMAILS[1] },
+            ],
+            expenses,
+            settlements,
+            rent: rent || null,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+        };
+    }
+
+    // Written in a transaction keyed on importedFrom, so it can never duplicate.
+    function importKuma(csvText, rent) {
+        if (state.tricounts.some(t => t && t.importedFrom === KUMA_IMPORT_KEY)) {
+            showToast('もう取り込み済みだよ');
+            return Promise.resolve(false);
+        }
+        let tc;
+        try { tc = buildKumaTricount(csvText, rent); }
+        catch (e) { showToast(e.message, 6000); return Promise.resolve(false); }
+        return addTricountGuarded(tc, 'importedFrom', KUMA_IMPORT_KEY).then((res) => {
+            showToast(`取り込んだよ（支出${tc.expenses.length}件・送金${tc.settlements.length}件）`);
+            return true;
+        }).catch((e) => {
+            console.error('Tricount import failed', e);
+            showToast('取り込みに失敗した: ' + (e && (e.code || e.message)), 6000);
+            return false;
+        });
+    }
+
     function migrateLegacyIfNeeded() {
         if (localStorage.getItem(STORAGE_KEYS.legacyMigrated)) return;
         const oldP = localStorage.getItem('warikan_payments');
@@ -1806,7 +1902,8 @@
 
     function pickCoupleTC() {
         const ts = state.tricounts || [];
-        return ts.find(t => t && t.recoveredFrom === 'NJ81Z5')
+        return ts.find(t => t && t.importedFrom === KUMA_IMPORT_KEY)
+            || ts.find(t => t && t.recoveredFrom === 'NJ81Z5')
             || ts.find(t => t && (t.recoveredFrom || t.migratedFrom))
             || ts[0] || null;
     }
@@ -1842,6 +1939,8 @@
                     <div class="emoji">💕</div>
                     <div class="title">${offline ? 'オフライン（再接続待ち）' : 'よみこみ中…'}</div>
                     <div>${offline ? 'ネットにつながると自動で表示されるよ' : 'データを準備しているよ'}</div>
+                    ${state.syncStatus === 'online' ? `
+                        <button class="btn-secondary" style="margin-top:16px;" data-action="open-import-tricount">Tricountから取り込む</button>` : ''}
                 </div>
             </div>
         `;
@@ -1912,13 +2011,88 @@
             </div>`;
     }
 
+    // ---- 家賃精算 ----
+    // 振込額（Tatsu → Rebecca）＝ 家賃負担 −（その月の電気＋ガス＋水道）÷ 2 ＋ Netflix月額 ÷ 2
+    // The amounts live only in the shared database (set in ⚙ settings or at import).
+    function rentSettings(data) {
+        const r = (data && data.rent) || {};
+        const ok = (v) => v !== '' && v != null && Number.isFinite(Number(v));
+        return {
+            base: ok(r.base) ? Number(r.base) : 0,
+            netflix: ok(r.netflix) ? Number(r.netflix) : 0,
+            configured: ok(r.base) && ok(r.netflix),
+        };
+    }
+    function parseRentInputs(baseStr, netflixStr) {
+        const b = String(baseStr == null ? '' : baseStr).trim(), n = String(netflixStr == null ? '' : netflixStr).trim();
+        if (!b && !n) return { rent: null };
+        const base = Number(b), netflix = Number(n);
+        if (!b || !Number.isFinite(base) || base < 0) return { error: '家賃負担額を入れてね' };
+        if (!n || !Number.isFinite(netflix) || netflix < 0) return { error: 'Netflix月額を入れてね' };
+        return { rent: { base: Math.round(base), netflix: Math.round(netflix) } };
+    }
+    function computeRent(data, ym) {
+        const { base, netflix } = rentSettings(data);
+        const sums = { electric: 0, gas: 0, water: 0 };
+        (data.expenses || []).forEach(e => {
+            if (e.type !== 'expense' || monthKey(e.date) !== ym) return;
+            const k = categoryOf(e);
+            if (UTILITY_CATS.includes(k)) sums[k] += Number(e.amount) || 0;
+        });
+        const utilities = sums.electric + sums.gas + sums.water;
+        const transfer = Math.round(base - utilities / 2 + netflix / 2);
+        return { base, netflix, sums, utilities, transfer };
+    }
+    function participantNamed(data, name) {
+        return (data.participants || []).find(p => (p.name || '').toLowerCase() === name.toLowerCase());
+    }
+    function renderRent(data) {
+        if (!rentSettings(data).configured) {
+            return `
+                <div class="analysis-card">
+                    <div class="month-label" style="margin-bottom:6px;">家賃精算</div>
+                    <div class="helper" style="margin-bottom:10px;">家賃のTatsu負担額とNetflix月額を設定すると、毎月の振込額を自動で計算します。</div>
+                    <button class="btn-secondary" data-action="open-settings">⚙ 設定する</button>
+                </div>`;
+        }
+        const vm = state.viewMonth || monthKey(todayISO());
+        const r = computeRent(data, vm);
+        const cur = data.currency;
+        const tatsu = participantNamed(data, 'Tatsu'), rebecca = participantNamed(data, 'Rebecca');
+        const who = `${escapeHtml(tatsu ? tatsu.name : 'Tatsu')} → ${escapeHtml(rebecca ? rebecca.name : 'Rebecca')}`;
+        const line = (label, value, note) => `
+            <div class="balance-row">
+                <span class="name">${label}${note ? ` <span class="rent-note">${note}</span>` : ''}</span>
+                <span class="amt">${value}</span>
+            </div>`;
+        return `
+            <div class="analysis-card">
+                <div class="month-nav">
+                    <button class="month-arrow" data-action="month-prev" aria-label="前の月">‹</button>
+                    <div class="month-label">${escapeHtml(formatMonthLabel(vm))}の家賃精算</div>
+                    <button class="month-arrow" data-action="month-next" aria-label="次の月">›</button>
+                </div>
+                <div class="balance-title" style="margin-bottom:2px; text-transform:none;">振込額（${who}）</div>
+                <div class="balance-headline">${escapeHtml(formatMoney(r.transfer, cur))}</div>
+                <div class="balance-list">
+                    ${line('家賃（Tatsu負担）', escapeHtml(formatMoney(r.base, cur)))}
+                    ${line('電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
+                    ${line('ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
+                    ${line('水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
+                    ${line('光熱費 ÷ 2', '−' + escapeHtml(formatMoney(r.utilities / 2, cur)))}
+                    ${line('Netflix月額 ÷ 2', '+' + escapeHtml(formatMoney(r.netflix / 2, cur)))}
+                </div>
+                <div class="helper" style="margin-top:8px;">その月の日付で記録した「電気・ガス・水道」の支出を自動で合計します。家賃とNetflix月額は ⚙ 設定で変更できます。</div>
+            </div>`;
+    }
+
     function renderTemplatesQuick(data) {
         const tpls = data.templates || [];
         if (!tpls.length) {
             return `<button class="split-preset-btn" style="width:100%;" data-action="open-templates">＋ 定期支出を登録（家賃・光熱費・サブスク等）</button>`;
         }
         const chips = tpls.map(t => {
-            const c = CAT_BY_KEY[t.category] || CAT_BY_KEY.other;
+            const c = CAT_BY_KEY[normCategory(t.category, t.title)];
             return `<button class="tpl-chip" data-action="add-from-template" data-id="${escapeAttr(t.id)}">
                 <span>${c.emoji} ${escapeHtml(t.title)}</span>
                 <span class="tpl-amt">${escapeHtml(formatMoney(t.amount, data.currency))}</span>
@@ -2036,6 +2210,8 @@
                         ` : ''}
                     </div>
 
+                    ${renderRent(data)}
+
                     ${renderAnalysis(data)}
 
                     ${renderTemplatesQuick(data)}
@@ -2102,6 +2278,7 @@
             case 'settings': inner = sheetSettings(); break;
             case 'help': inner = sheetHelp(); break;
             case 'recover': inner = sheetRecover(); break;
+            case 'importTricount': inner = sheetImportTricount(); break;
             case 'templates': inner = sheetTemplates(); break;
             case 'addSettle': inner = sheetAddSettle(); break;
         }
@@ -2468,7 +2645,7 @@
         const data = state.currentData;
         const tpls = data.templates || [];
         const rows = tpls.length ? tpls.map(t => {
-            const c = CAT_BY_KEY[t.category] || CAT_BY_KEY.other;
+            const c = CAT_BY_KEY[normCategory(t.category, t.title)];
             return `
                 <div class="tpl-row">
                     <div class="tpl-row-main">
@@ -2495,6 +2672,8 @@
             description: data.description,
             currency: data.currency,
             myId: getMyId(data),
+            rentBase: rentSettings(data).configured ? rentSettings(data).base : '',
+            rentNetflix: rentSettings(data).configured ? rentSettings(data).netflix : '',
         };
         const emojiBtns = EMOJI_PRESETS.map(em => `
             <button data-action="settings-emoji" data-emoji="${escapeAttr(em)}" class="${em === draft.emoji ? 'selected' : ''}">${em}</button>
@@ -2535,6 +2714,15 @@
                 <div class="select-wrap"><select data-field="settingsMyId">${myOpts}</select></div>
             </div>
             <div class="form-section">
+                <label class="form-label">家賃のTatsu負担額</label>
+                <input data-field="settingsRentBase" type="number" inputmode="numeric" min="0" step="1" value="${escapeAttr(draft.rentBase)}">
+            </div>
+            <div class="form-section">
+                <label class="form-label">Netflix月額</label>
+                <input data-field="settingsRentNetflix" type="number" inputmode="numeric" min="0" step="1" value="${escapeAttr(draft.rentNetflix)}">
+                <div class="helper">家賃精算の振込額 ＝ 家賃負担 −（電気＋ガス＋水道）÷ 2 ＋ Netflix月額 ÷ 2</div>
+            </div>
+            <div class="form-section">
                 <label class="form-label">参加者</label>
                 <div class="chip-list">${participantsHtml}</div>
                 <div class="chip-add-input">
@@ -2551,9 +2739,44 @@
                 <button class="split-preset-btn" data-action="export-csv">CSV書き出し</button>
                 <button class="split-preset-btn" data-action="import-json">読み込み</button>
             </div>
+            ${state.tricounts.some(t => t && t.importedFrom === KUMA_IMPORT_KEY) ? '' : `
+                <button class="btn-secondary" style="margin-top:10px;" data-action="open-import-tricount">Tricountから取り込む</button>`}
 
             <button class="btn-danger" style="margin-top:22px;" data-action="delete-tricount">このトリカウントを削除</button>
             <div class="helper" style="margin-top:6px;">※ 全デバイス共通の削除です。元に戻せません。</div>
+        `;
+    }
+
+    function sheetImportTricount() {
+        const done = state.tricounts.some(t => t && t.importedFrom === KUMA_IMPORT_KEY);
+        if (done) {
+            return `
+                <div class="sheet-title">Tricountから取り込む</div>
+                <div class="helper" style="margin-bottom:16px;">「くまちゃん生活」はもう取り込み済みです。</div>
+                <button class="btn-primary" data-action="close-sheet">閉じる</button>`;
+        }
+        return `
+            <div class="sheet-title">Tricountから取り込む</div>
+            <div class="helper" style="margin-bottom:10px;">CSVを貼り付けてください（1行に1件）。<br>
+                形式: <code>日付,タイトル,金額,支払者[,負担]</code><br>
+                ・支払者は Tatsu / Rebecca。タイトルが Reimbursement の行は送金（「Rebecca→」は Rebecca から Tatsu へ）<br>
+                ・負担は空欄なら折半。「Rebecca全額」「Tatsu全額」も指定できます<br>
+                取り込み先は新しいノート「くまちゃん生活」で、今のデータは消えません。1回だけ実行できます。</div>
+            <div class="form-section">
+                <textarea data-field="kumaCsv" rows="8" style="width:100%; font-family:monospace; font-size:12px;" placeholder="2026-01-31,電気（1月）,5000,Tatsu"></textarea>
+            </div>
+            <div class="form-row" style="margin-bottom:18px;">
+                <div>
+                    <label class="form-label">家賃のTatsu負担額</label>
+                    <input data-field="kumaRentBase" type="number" inputmode="numeric" min="0" step="1">
+                </div>
+                <div>
+                    <label class="form-label">Netflix月額</label>
+                    <input data-field="kumaNetflix" type="number" inputmode="numeric" min="0" step="1">
+                </div>
+            </div>
+            <div class="helper" style="margin:-10px 0 14px;">家賃精算用。あとから ⚙ 設定でも変えられます。</div>
+            <button class="btn-primary" data-action="do-import-tricount">取り込む</button>
         `;
     }
 
@@ -2584,6 +2807,9 @@
 
                 <p style="color:var(--text); font-weight:600;">🔗 自動同期</p>
                 <p style="margin-bottom:12px;">シェアからリンクを送るだけ。受け取った人が開いた瞬間から、同じデータが全デバイスで自動同期される。「同期ID」や「参加」操作は一切不要。Firebase経由で常時バックアップされ、端末のローカルキャッシュにも保存されるからデータは消えない。</p>
+
+                <p style="color:var(--text); font-weight:600;">🏠 家賃精算</p>
+                <p style="margin-bottom:12px;">振込額（Tatsu → Rebecca）＝ 家賃負担 −（その月の電気＋ガス＋水道）÷ 2 ＋ Netflix月額 ÷ 2。その月の日付で記録した電気・ガス・水道を自動で合計し、水道の請求がない月は0で計算する。家賃負担とNetflix月額は ⚙ 設定で変えられる。</p>
 
                 <p style="color:var(--text); font-weight:600;">⚖️ 残高</p>
                 <p>各メンバーの残高（プラス=もらえる、マイナス=払う）と、最少回数の精算プランを自動計算するよ。</p>
@@ -2705,6 +2931,10 @@
             if (cur) cur.addEventListener('change', () => { draft.currency = cur.value; });
             const my = app.querySelector('[data-field="settingsMyId"]');
             if (my) my.addEventListener('change', () => { draft.myId = my.value; });
+            const rb = app.querySelector('[data-field="settingsRentBase"]');
+            if (rb) rb.addEventListener('input', () => { draft.rentBase = rb.value; });
+            const rn = app.querySelector('[data-field="settingsRentNetflix"]');
+            if (rn) rn.addEventListener('input', () => { draft.rentNetflix = rn.value; });
             // Rename existing participants live
             app.querySelectorAll('[data-rename-existing]').forEach(input => {
                 input.addEventListener('change', () => {
@@ -2751,6 +2981,24 @@
                 if (!val.trim()) return showToast('リンクかIDを入れてね');
                 recoverFromRoom(val).then((ok) => {
                     if (ok) { state.sheet = null; state.sheetData = null; render(); }
+                });
+                break;
+            }
+            case 'open-import-tricount': {
+                state.sheet = 'importTricount';
+                state.sheetData = null;
+                render();
+                break;
+            }
+            case 'do-import-tricount': {
+                const ta = app.querySelector('[data-field="kumaCsv"]');
+                const text = ta ? ta.value : '';
+                if (!text.trim()) return showToast('CSVを貼り付けてね');
+                const val = (f) => { const x = app.querySelector(`[data-field="${f}"]`); return x ? x.value : ''; };
+                const rentIn = parseRentInputs(val('kumaRentBase'), val('kumaNetflix'));
+                if (rentIn.error) return showToast(rentIn.error);
+                importKuma(text, rentIn.rent).then((ok) => {
+                    if (ok) { state.sheet = null; state.sheetData = null; state.viewMonth = null; render(); }
                 });
                 break;
             }
@@ -2914,7 +3162,7 @@
                     paidBy: tpl.paidBy,
                     date: todayISO(),
                     splits: (tpl.splits || []).map(s => ({ ...s })),
-                    category: tpl.category || 'other',
+                    category: normCategory(tpl.category, tpl.title),
                     createdAt: Date.now(),
                 });
                 showToast(tpl.title + ' を今月分として追加したよ');
@@ -3092,10 +3340,13 @@
                 const data = currentTC();
                 if (!data) return;
                 if (!draft.name.trim()) return showToast('名前を入れてね');
+                const rentIn = parseRentInputs(draft.rentBase, draft.rentNetflix);
+                if (rentIn.error) return showToast(rentIn.error);
                 data.name = draft.name.trim();
                 data.emoji = draft.emoji;
                 data.description = (draft.description || '').trim();
                 data.currency = draft.currency;
+                data.rent = rentIn.rent;
                 if (draft.myId) setMyId(data.id, draft.myId);
                 touch(data);
                 pushShared();
@@ -3184,7 +3435,10 @@
         render();
 
         // Shared data is readable only after an allowed Google account signs in.
-        whenSignedIn().then(startSync);
+        whenSignedIn().then((user) => {
+            state.userEmail = (user.email || '').toLowerCase();
+            startSync();
+        });
         wireLocalHandlers();
     }
 
