@@ -2045,6 +2045,10 @@
     function rentPayment(data, ym) {
         return (data.rentPayments && data.rentPayments[ym]) || null;
     }
+    // Months up to the rent-only cut-off were all paid before this app took over.
+    function rentPaidBeforeApp(data, ym) {
+        return Boolean(data.rentOnlyAfter) && ym <= monthKey(data.rentOnlyAfter);
+    }
     // Months that should have a rent transfer: from the month after the
     // rent-only cut-off (or this month) up to this month.
     function unpaidRentMonths(data) {
@@ -2063,6 +2067,7 @@
         const configured = rentSettings(data).configured;
         const r = computeRent(data, vm);
         const paid = configured ? rentPayment(data, vm) : null;
+        const paidBefore = !paid && rentPaidBeforeApp(data, vm);
         const others = configured ? unpaidRentMonths(data).filter(m => m !== vm) : [];
         const tatsu = participantNamed(data, 'Tatsu'), rebecca = participantNamed(data, 'Rebecca');
         const who = `${escapeHtml(tatsu ? tatsu.name : 'Tatsu')} → ${escapeHtml(rebecca ? rebecca.name : 'Rebecca')}`;
@@ -2081,11 +2086,14 @@
                     <span class="balance-headline">${escapeHtml(formatMoney(paid ? paid.amount : r.transfer, cur))}</span>
                     ${paid
                         ? `<span class="rent-status paid">✓ 支払い済み（${escapeHtml(formatDateShort(paid.date))}）</span>`
+                        : paidBefore
+                        ? `<span class="rent-status paid">✓ 支払い済み</span>`
                         : `<span class="rent-status unpaid">未払い</span>`}
                 </div>
                 ${paid && paid.amount !== r.transfer ? `<div class="helper">記録後に金額が変わりました。今の計算では ${escapeHtml(formatMoney(r.transfer, cur))}（差額 ${escapeHtml(formatMoney(r.transfer - paid.amount, cur))}）</div>` : ''}
                 ${paid
                     ? `<button class="btn-secondary" style="margin-top:10px;" data-action="rent-unpay" data-month="${escapeAttr(vm)}">支払い記録を取り消す</button>`
+                    : paidBefore ? ''
                     : `<button class="btn-primary" style="margin-top:10px;" data-action="rent-paid" data-month="${escapeAttr(vm)}">振り込んだ（記録する）</button>`}
                 ${others.length ? `
                     <div class="rent-others">
@@ -2112,7 +2120,7 @@
                         ${row(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)), escapeHtml(payersLabel(data, r.payers.electric) || '請求なし'))}
                         ${row(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)), escapeHtml(payersLabel(data, r.payers.gas) || '請求なし'))}
                         ${row(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), escapeHtml(payersLabel(data, r.payers.water) || '請求なし'))}
-                        ${row(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), escapeHtml((payersLabel(data, r.payers.netflix) ? payersLabel(data, r.payers.netflix) + '・' : '') + '月額'))}
+                        ${row(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), escapeHtml(payersLabel(data, r.payers.netflix)))}
                     </div>
                     <div class="helper" style="margin-top:8px;">振込額 ＝ 家賃 −（電気＋ガス＋水道）の半分 ＋ Netflixの半分</div>
                 </div>` : '';
