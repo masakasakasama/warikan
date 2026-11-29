@@ -2082,18 +2082,16 @@
                         ${others.map(m => `<button class="rent-other" data-action="rent-goto" data-month="${escapeAttr(m)}">未払い：${escapeHtml(formatMonthLabel(m))}分 ${escapeHtml(formatMoney(computeRent(data, m).transfer, cur))} ›</button>`).join('')}
                     </div>` : ''}`;
 
+        // Shown only when a non-rent split (food, travel, ...) leaves someone owing.
         const splitPart = transfers.length ? `
-                <div class="balance-title" style="margin-bottom:2px; text-transform:none;">割り勘の精算（家賃以外）</div>
+                <div class="summary-divider"></div>
+                <div class="balance-title" style="margin-bottom:2px; text-transform:none;">ほかの立て替え（食費・旅行など）</div>
                 ${transfers.map(t => `
                     <div class="summary-amount">
                         <span class="summary-who">${escapeHtml(nameOf(data, t.from))} → ${escapeHtml(nameOf(data, t.to))}</span>
                         <span class="summary-split">${escapeHtml(formatMoney(t.amount, cur))}</span>
                     </div>`).join('')}
-                <button class="btn-secondary" style="margin-top:10px;" data-action="quick-settle">精算を記録</button>` : `
-                <div class="summary-amount">
-                    <span class="balance-title" style="margin:0; text-transform:none;">割り勘の精算（家賃以外）</span>
-                    <span class="rent-status paid">精算済み</span>
-                </div>`;
+                <button class="btn-secondary" style="margin-top:10px;" data-action="quick-settle">払った（記録する）</button>` : '';
 
         const breakdown = configured ? `
                 <div class="section-title">${escapeHtml(formatMonthLabel(vm))}の家賃の内訳</div>
@@ -2116,7 +2114,6 @@
                     <button class="month-arrow" data-action="month-next" aria-label="次の月">›</button>
                 </div>
                 ${rentPart}
-                <div class="summary-divider"></div>
                 ${splitPart}
             </div>
             ${breakdown}`;
