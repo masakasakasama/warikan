@@ -2004,6 +2004,7 @@
         return {
             base: ok(r.base) ? Number(r.base) : 0,
             netflix: ok(r.netflix) ? Number(r.netflix) : 0,
+            total: ok(r.total) && Number(r.total) > 0 ? Number(r.total) : null, // whole rent, display only
             configured: ok(r.base) && ok(r.netflix),
         };
     }
@@ -2016,16 +2017,25 @@
         return { rent: { base: Math.round(base), netflix: Math.round(netflix) } };
     }
     function computeRent(data, ym) {
-        const { base, netflix } = rentSettings(data);
+        const { base, netflix, total } = rentSettings(data);
         const sums = { electric: 0, gas: 0, water: 0 };
+        const payers = { electric: [], gas: [], water: [], netflix: [] };
+        let lastNetflix = null; // latest Netflix record up to this month, for its payer
         (data.expenses || []).forEach(e => {
-            if (e.type !== 'expense' || monthKey(e.date) !== ym) return;
+            if (e.type !== 'expense') return;
             const k = categoryOf(e);
+            if (k === 'netflix' && monthKey(e.date) <= ym && (!lastNetflix || e.date >= lastNetflix.date)) lastNetflix = e;
+            if (monthKey(e.date) !== ym || !payers[k]) return;
             if (UTILITY_CATS.includes(k)) sums[k] += Number(e.amount) || 0;
+            if (!payers[k].includes(e.paidBy)) payers[k].push(e.paidBy);
         });
+        if (!payers.netflix.length && lastNetflix) payers.netflix.push(lastNetflix.paidBy);
         const utilities = sums.electric + sums.gas + sums.water;
         const transfer = Math.round(base - utilities / 2 + netflix / 2);
-        return { base, netflix, sums, utilities, transfer };
+        return { base, netflix, total, sums, payers, utilities, transfer };
+    }
+    function payersLabel(data, ids) {
+        return ids && ids.length ? ids.map(id => nameOf(data, id)).join('・') + '払い' : '';
     }
     function participantNamed(data, name) {
         return (data.participants || []).find(p => (p.name || '').toLowerCase() === name.toLowerCase());
@@ -2097,11 +2107,12 @@
                 <div class="section-title">${escapeHtml(formatMonthLabel(vm))}の家賃の内訳</div>
                 <div class="balance-card">
                     <div class="balance-list" style="margin-top:0;">
-                        ${row('🏠 家賃（Tatsu負担）', escapeHtml(formatMoney(r.base, cur)))}
-                        ${row(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
-                        ${row(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
-                        ${row(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
-                        ${row(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), '月額')}
+                        ${row('🏠 家賃（Tatsu負担分）', escapeHtml(formatMoney(r.base, cur)),
+                            escapeHtml((rebecca ? rebecca.name : 'Rebecca') + '払い' + (r.total ? '・合計' + formatMoney(r.total, cur) : '')))}
+                        ${row(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)), escapeHtml(payersLabel(data, r.payers.electric) || '請求なし'))}
+                        ${row(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)), escapeHtml(payersLabel(data, r.payers.gas) || '請求なし'))}
+                        ${row(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), escapeHtml(payersLabel(data, r.payers.water) || '請求なし'))}
+                        ${row(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), escapeHtml((payersLabel(data, r.payers.netflix) ? payersLabel(data, r.payers.netflix) + '・' : '') + '月額'))}
                     </div>
                     <div class="helper" style="margin-top:8px;">振込額 ＝ 家賃 −（電気＋ガス＋水道）の半分 ＋ Netflixの半分</div>
                 </div>` : '';
@@ -2665,6 +2676,7 @@
             myId: getMyId(data),
             rentBase: rentSettings(data).configured ? rentSettings(data).base : '',
             rentNetflix: rentSettings(data).configured ? rentSettings(data).netflix : '',
+            rentTotal: rentSettings(data).total || '',
         };
         const emojiBtns = EMOJI_PRESETS.map(em => `
             <button data-action="settings-emoji" data-emoji="${escapeAttr(em)}" class="${em === draft.emoji ? 'selected' : ''}">${em}</button>
@@ -2703,6 +2715,10 @@
             <div class="form-section">
                 <label class="form-label">あなたは？</label>
                 <div class="select-wrap"><select data-field="settingsMyId">${myOpts}</select></div>
+            </div>
+            <div class="form-section">
+                <label class="form-label">家賃の合計（表示用・任意）</label>
+                <input data-field="settingsRentTotal" type="number" inputmode="numeric" min="0" step="1" value="${escapeAttr(draft.rentTotal)}">
             </div>
             <div class="form-section">
                 <label class="form-label">家賃のTatsu負担額</label>
@@ -2926,6 +2942,8 @@
             if (rb) rb.addEventListener('input', () => { draft.rentBase = rb.value; });
             const rn = app.querySelector('[data-field="settingsRentNetflix"]');
             if (rn) rn.addEventListener('input', () => { draft.rentNetflix = rn.value; });
+            const rt = app.querySelector('[data-field="settingsRentTotal"]');
+            if (rt) rt.addEventListener('input', () => { draft.rentTotal = rt.value; });
             // Rename existing participants live
             app.querySelectorAll('[data-rename-existing]').forEach(input => {
                 input.addEventListener('change', () => {
@@ -3368,7 +3386,8 @@
                 data.emoji = draft.emoji;
                 data.description = (draft.description || '').trim();
                 data.currency = draft.currency;
-                data.rent = rentIn.rent;
+                const total = Number(String(draft.rentTotal || '').trim());
+                data.rent = rentIn.rent ? { ...rentIn.rent, ...(total > 0 ? { total: Math.round(total) } : {}) } : null;
                 if (draft.myId) setMyId(data.id, draft.myId);
                 touch(data);
                 pushShared();
