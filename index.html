@@ -676,6 +676,7 @@
         .summary-who { font-size: 15px; font-weight: 600; }
         .summary-split { font-size: 20px; font-weight: 700; }
         .summary-divider { height: 1px; background: var(--bg-elev-2); margin: 16px 0 12px; }
+        .rent-pending { color: var(--text-tertiary); font-weight: 600; }
         .rent-status { font-size: 14px; font-weight: 700; margin: 2px 0 4px; }
         .rent-status.unpaid { color: var(--danger); }
         .rent-status.paid { color: var(--success); }
@@ -2030,9 +2031,24 @@
             if (!payers[k].includes(e.paidBy)) payers[k].push(e.paidBy);
         });
         if (!payers.netflix.length && lastNetflix) payers.netflix.push(lastNetflix.paidBy);
+        // Bill state per utility: 'billed', 'pending' (未請求) or 'none' (water's off month).
+        // Electricity and gas come every month; water every other month, counted
+        // from the last month a water bill was recorded.
+        const status = {};
+        ['electric', 'gas'].forEach(k => { status[k] = payers[k].length ? 'billed' : 'pending'; });
+        if (payers.water.length) {
+            status.water = 'billed';
+        } else {
+            const lastWater = (data.expenses || [])
+                .filter(e => e.type === 'expense' && categoryOf(e) === 'water' && monthKey(e.date) < ym)
+                .map(e => monthKey(e.date)).sort().pop();
+            const idx = (m) => { const [y, mo] = m.split('-').map(Number); return y * 12 + mo; };
+            status.water = !lastWater || (idx(ym) - idx(lastWater)) % 2 === 0 ? 'pending' : 'none';
+        }
+        const pending = UTILITY_CATS.filter(k => status[k] === 'pending');
         const utilities = sums.electric + sums.gas + sums.water;
         const transfer = Math.round(base - utilities / 2 + netflix / 2);
-        return { base, netflix, total, sums, payers, utilities, transfer };
+        return { base, netflix, total, sums, payers, status, pending, utilities, transfer };
     }
     function payersLabel(data, ids) {
         return ids && ids.length ? ids.map(id => nameOf(data, id)).join('・') + '払い' : '';
@@ -2090,6 +2106,7 @@
                         ? `<span class="rent-status paid">✓ 支払い済み</span>`
                         : `<span class="rent-status unpaid">未払い</span>`}
                 </div>
+                ${!paid && !paidBefore && r.pending.length ? `<div class="helper" style="margin-top:4px;">未請求：${escapeHtml(r.pending.map(k => CAT_BY_KEY[k].label).join('・'))}（届いたら記録すると振込額が変わります）</div>` : ''}
                 ${paid && paid.amount !== r.transfer ? `<div class="helper">記録後に金額が変わりました。今の計算では ${escapeHtml(formatMoney(r.transfer, cur))}（差額 ${escapeHtml(formatMoney(r.transfer - paid.amount, cur))}）</div>` : ''}
                 ${paid
                     ? `<button class="btn-secondary" style="margin-top:10px;" data-action="rent-unpay" data-month="${escapeAttr(vm)}">支払い記録を取り消す</button>`
@@ -2117,9 +2134,9 @@
                     <div class="balance-list" style="margin-top:0;">
                         ${row('🏠 家賃（Tatsu負担分）', escapeHtml(formatMoney(r.base, cur)),
                             escapeHtml((rebecca ? rebecca.name : 'Rebecca') + '払い' + (r.total ? '・合計' + formatMoney(r.total, cur) : '')))}
-                        ${row(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)), escapeHtml(payersLabel(data, r.payers.electric) || '請求なし'))}
-                        ${row(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)), escapeHtml(payersLabel(data, r.payers.gas) || '請求なし'))}
-                        ${row(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), escapeHtml(payersLabel(data, r.payers.water) || '請求なし'))}
+                        ${UTILITY_CATS.map(k => row(CAT_BY_KEY[k].emoji + ' ' + CAT_BY_KEY[k].label,
+                            r.status[k] === 'pending' ? '<span class="rent-pending">未請求</span>' : escapeHtml(formatMoney(r.sums[k], cur)),
+                            escapeHtml(r.status[k] === 'billed' ? payersLabel(data, r.payers[k]) : r.status[k] === 'none' ? '請求なし（2か月おき）' : ''))).join('')}
                         ${row(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), escapeHtml(payersLabel(data, r.payers.netflix)))}
                     </div>
                     <div class="helper" style="margin-top:8px;">振込額 ＝ 家賃 −（電気＋ガス＋水道）の半分 ＋ Netflixの半分</div>
