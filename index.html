@@ -670,6 +670,11 @@
         }
 
         .rent-note { font-size: 12px; color: var(--text-tertiary); }
+        .rent-status { font-size: 14px; font-weight: 700; margin: 2px 0 4px; }
+        .rent-status.unpaid { color: var(--danger); }
+        .rent-status.paid { color: var(--success); }
+        .rent-others { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+        .rent-other { text-align: left; font-size: 13px; color: var(--danger); background: none; padding: 4px 0; }
 
         /* Balance summary */
         .balance-card {
@@ -2082,6 +2087,22 @@
     function participantNamed(data, name) {
         return (data.participants || []).find(p => (p.name || '').toLowerCase() === name.toLowerCase());
     }
+    // Rent transfers are tracked per month in data.rentPayments ({ 'YYYY-MM':
+    // { amount, date } }), separately from the split balance.
+    function rentPayment(data, ym) {
+        return (data.rentPayments && data.rentPayments[ym]) || null;
+    }
+    // Months that should have a rent transfer: from the month after the
+    // rent-only cut-off (or this month) up to this month.
+    function unpaidRentMonths(data) {
+        const now = monthKey(todayISO());
+        let m = data.rentOnlyAfter ? shiftMonth(monthKey(data.rentOnlyAfter), 1) : now;
+        const out = [];
+        for (let i = 0; m <= now && i < 120; i++, m = shiftMonth(m, 1)) {
+            if (!rentPayment(data, m)) out.push(m);
+        }
+        return out;
+    }
     function renderRent(data) {
         if (!rentSettings(data).configured) {
             return `
@@ -2094,6 +2115,8 @@
         const vm = state.viewMonth || monthKey(todayISO());
         const r = computeRent(data, vm);
         const cur = data.currency;
+        const paid = rentPayment(data, vm);
+        const others = unpaidRentMonths(data).filter(m => m !== vm);
         const tatsu = participantNamed(data, 'Tatsu'), rebecca = participantNamed(data, 'Rebecca');
         const who = `${escapeHtml(tatsu ? tatsu.name : 'Tatsu')} → ${escapeHtml(rebecca ? rebecca.name : 'Rebecca')}`;
         const line = (label, value, note) => `
@@ -2109,13 +2132,27 @@
                     <button class="month-arrow" data-action="month-next" aria-label="次の月">›</button>
                 </div>
                 <div class="balance-title" style="margin-bottom:2px; text-transform:none;">振込額（${who}）</div>
-                <div class="balance-headline">${escapeHtml(formatMoney(r.transfer, cur))}</div>
+                <div class="balance-headline">${escapeHtml(formatMoney(paid ? paid.amount : r.transfer, cur))}</div>
+                ${paid ? `
+                    <div class="rent-status paid">✓ 支払い済み（${escapeHtml(formatDateShort(paid.date))}）</div>
+                    ${paid.amount !== r.transfer ? `<div class="helper">記録後に金額が変わりました。今の計算では ${escapeHtml(formatMoney(r.transfer, cur))}（差額 ${escapeHtml(formatMoney(r.transfer - paid.amount, cur))}）</div>` : ''}
+                ` : `
+                    <div class="rent-status unpaid">未払い</div>
+                `}
                 <div class="balance-list">
-                    ${line('電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
-                    ${line('ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
-                    ${line('水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
+                    ${line(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
+                    ${line(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
+                    ${line(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
+                    ${line(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), '月額')}
                 </div>
                 <div class="helper" style="margin-top:8px;">家賃と電気・ガス・水道・Netflixは、この振込でまとめて精算します。</div>
+                ${paid
+                    ? `<button class="btn-secondary" style="margin-top:10px;" data-action="rent-unpay" data-month="${escapeAttr(vm)}">支払い記録を取り消す</button>`
+                    : `<button class="btn-primary" style="margin-top:10px;" data-action="rent-paid" data-month="${escapeAttr(vm)}">振り込んだ（記録する）</button>`}
+                ${others.length ? `
+                    <div class="rent-others">
+                        ${others.map(m => `<button class="rent-other" data-action="rent-goto" data-month="${escapeAttr(m)}">未払い：${escapeHtml(formatMonthLabel(m))}分 ${escapeHtml(formatMoney(computeRent(data, m).transfer, cur))} ›</button>`).join('')}
+                    </div>` : ''}
             </div>`;
     }
 
@@ -2149,7 +2186,7 @@
         let headline, detail;
         if (Math.abs(myBalance) < 0.01) {
             headline = '精算済みです';
-            detail = (data.expenses || []).length === 0 ? 'まだ支払いはないよ' : 'いまの差額はゼロ';
+            detail = (data.expenses || []).length === 0 ? 'まだ支払いはないよ' : '割り勘の差額はゼロ（家賃は上の振込で精算）';
         } else if (myBalance > 0) {
             headline = `+${formatMoney(myBalance, data.currency)}`;
             detail = 'みんなからもらえる金額';
@@ -2232,7 +2269,7 @@
                     ${renderRent(data)}
 
                     <div class="balance-card">
-                        <div class="balance-title">あなたの残高</div>
+                        <div class="balance-title">割り勘の残高（家賃以外）</div>
                         <div class="balance-headline" style="color:${myBalance > 0.01 ? 'var(--success)' : myBalance < -0.01 ? 'var(--danger)' : 'var(--text)'}">${escapeHtml(headline)}</div>
                         <div class="balance-detail">${escapeHtml(detail)}</div>
                         ${balanceRows ? `<div class="balance-list">${balanceRows}</div>` : ''}
@@ -3024,6 +3061,37 @@
                 recoverFromRoom(val).then((ok) => {
                     if (ok) { state.sheet = null; state.sheetData = null; render(); }
                 });
+                break;
+            }
+            case 'rent-paid': {
+                const tc = currentTC();
+                const m = el.dataset.month;
+                if (!tc || !m) break;
+                const amount = computeRent(tc, m).transfer;
+                if (!confirm(`${formatMonthLabel(m)}分の家賃 ${formatMoney(amount, tc.currency)} を振り込んだと記録しますか？`)) return;
+                tc.rentPayments = { ...(tc.rentPayments || {}), [m]: { amount, date: todayISO(), at: Date.now() } };
+                touch(tc);
+                pushShared();
+                showToast(formatMonthLabel(m) + '分の家賃を記録したよ');
+                render();
+                break;
+            }
+            case 'rent-unpay': {
+                const tc = currentTC();
+                const m = el.dataset.month;
+                if (!tc || !m || !(tc.rentPayments && tc.rentPayments[m])) break;
+                if (!confirm(`${formatMonthLabel(m)}分の支払い記録を取り消しますか？`)) return;
+                const next = { ...tc.rentPayments };
+                delete next[m];
+                tc.rentPayments = next;
+                touch(tc);
+                pushShared();
+                render();
+                break;
+            }
+            case 'rent-goto': {
+                state.viewMonth = el.dataset.month;
+                render();
                 break;
             }
             case 'open-import-tricount': {
