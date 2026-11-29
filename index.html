@@ -670,6 +670,12 @@
         }
 
         .rent-note { font-size: 12px; color: var(--text-tertiary); }
+        .summary-card { border: 1px solid rgba(246, 211, 224, 0.6); }
+        .summary-amount { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+        .summary-amount .balance-headline { margin: 0; font-size: 28px; }
+        .summary-who { font-size: 15px; font-weight: 600; }
+        .summary-split { font-size: 20px; font-weight: 700; }
+        .summary-divider { height: 1px; background: var(--bg-elev-2); margin: 16px 0 12px; }
         .rent-status { font-size: 14px; font-weight: 700; margin: 2px 0 4px; }
         .rent-status.unpaid { color: var(--danger); }
         .rent-status.paid { color: var(--success); }
@@ -1989,69 +1995,6 @@
         `;
     }
 
-    function donutSVG(segments, total, currency) {
-        const R = 52, C = 2 * Math.PI * R, size = 132;
-        let acc = 0;
-        const arcs = segments.map(s => {
-            const frac = total > 0 ? s.value / total : 0;
-            const len = frac * C;
-            const dash = `${len} ${C - len}`;
-            const off = -acc * C;
-            acc += frac;
-            return `<circle cx="${size/2}" cy="${size/2}" r="${R}" fill="none" stroke="${s.color}" stroke-width="18" stroke-dasharray="${dash}" stroke-dashoffset="${off}" transform="rotate(-90 ${size/2} ${size/2})"/>`;
-        }).join('');
-        return `
-            <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">
-                <circle cx="${size/2}" cy="${size/2}" r="${R}" fill="none" stroke="var(--bg-elev-2)" stroke-width="18"/>
-                ${total > 0 ? arcs : ''}
-                <text x="50%" y="46%" text-anchor="middle" font-size="11" fill="var(--text-secondary)">合計</text>
-                <text x="50%" y="62%" text-anchor="middle" font-size="15" font-weight="700" fill="var(--text)">${escapeHtml(formatMoney(total, currency))}</text>
-            </svg>`;
-    }
-
-    function renderAnalysis(data) {
-        if (!state.viewMonth) state.viewMonth = monthKey(todayISO()); // always open on this month
-        const vm = state.viewMonth;
-        const inMonth = (data.expenses || []).filter(e => e.type === 'expense' && monthKey(e.date) === vm);
-        const prevM = shiftMonth(vm, -1);
-        const prevTotal = (data.expenses || []).filter(e => e.type === 'expense' && monthKey(e.date) === prevM)
-            .reduce((a, e) => a + (Number(e.amount) || 0), 0);
-        const total = inMonth.reduce((a, e) => a + (Number(e.amount) || 0), 0);
-        const byCat = {};
-        inMonth.forEach(e => { const k = categoryOf(e); byCat[k] = (byCat[k] || 0) + (Number(e.amount) || 0); });
-        const segments = CATEGORIES.filter(c => byCat[c.key]).map(c => ({ key: c.key, value: byCat[c.key], color: c.color }))
-            .sort((a, b) => b.value - a.value);
-        const delta = total - prevTotal;
-        const deltaPct = prevTotal > 0 ? Math.round((delta / prevTotal) * 100) : null;
-        const deltaTxt = prevTotal === 0 ? '前月データなし'
-            : (delta === 0 ? '前月と同じ'
-            : `${delta > 0 ? '▲' : '▼'} ${formatMoney(Math.abs(delta), data.currency)}${deltaPct !== null ? ` (${delta > 0 ? '+' : ''}${deltaPct}%)` : ''} 前月比`);
-        const legend = segments.map(s => {
-            const c = CAT_BY_KEY[s.key];
-            const pct = total > 0 ? Math.round((s.value / total) * 100) : 0;
-            return `
-                <div class="legend-row">
-                    <span class="legend-dot" style="background:${c.color}"></span>
-                    <span class="legend-name">${c.emoji} ${escapeHtml(c.label)}</span>
-                    <span class="legend-val">${escapeHtml(formatMoney(s.value, data.currency))}<span class="legend-pct"> ${pct}%</span></span>
-                </div>`;
-        }).join('') || '<div class="helper" style="text-align:center;">この月の支出はまだないよ</div>';
-
-        return `
-            <div class="analysis-card">
-                <div class="month-nav">
-                    <button class="month-arrow" data-action="month-prev" aria-label="前の月">‹</button>
-                    <div class="month-label">${escapeHtml(formatMonthLabel(vm))}</div>
-                    <button class="month-arrow" data-action="month-next" aria-label="次の月">›</button>
-                </div>
-                <div class="analysis-body">
-                    <div class="donut-wrap">${donutSVG(segments, total, data.currency)}</div>
-                    <div class="legend">${legend}</div>
-                </div>
-                <div class="delta ${delta > 0 ? 'up' : delta < 0 ? 'down' : ''}">${escapeHtml(deltaTxt)}</div>
-            </div>`;
-    }
-
     // ---- 家賃精算 ----
     // 振込額（Tatsu → Rebecca）＝ 家賃負担 −（その月の電気＋ガス＋水道）÷ 2 ＋ Netflix月額 ÷ 2
     // The amounts live only in the shared database (set in ⚙ settings or at import).
@@ -2103,57 +2046,80 @@
         }
         return out;
     }
-    function renderRent(data) {
-        if (!rentSettings(data).configured) {
-            return `
-                <div class="analysis-card">
-                    <div class="month-label" style="margin-bottom:6px;">家賃精算</div>
-                    <div class="helper" style="margin-bottom:10px;">家賃のTatsu負担額とNetflix月額を設定すると、毎月の振込額を自動で計算します。</div>
-                    <button class="btn-secondary" data-action="open-settings">⚙ 設定する</button>
-                </div>`;
-        }
-        const vm = state.viewMonth || monthKey(todayISO());
-        const r = computeRent(data, vm);
+    // ---- Top: everything to pay, in one card; breakdown below ----
+    function renderSummary(data, transfers) {
         const cur = data.currency;
-        const paid = rentPayment(data, vm);
-        const others = unpaidRentMonths(data).filter(m => m !== vm);
+        const vm = state.viewMonth || monthKey(todayISO());
+        const configured = rentSettings(data).configured;
+        const r = computeRent(data, vm);
+        const paid = configured ? rentPayment(data, vm) : null;
+        const others = configured ? unpaidRentMonths(data).filter(m => m !== vm) : [];
         const tatsu = participantNamed(data, 'Tatsu'), rebecca = participantNamed(data, 'Rebecca');
         const who = `${escapeHtml(tatsu ? tatsu.name : 'Tatsu')} → ${escapeHtml(rebecca ? rebecca.name : 'Rebecca')}`;
-        const line = (label, value, note) => `
+        const row = (label, value, note) => `
             <div class="balance-row">
                 <span class="name">${label}${note ? ` <span class="rent-note">${note}</span>` : ''}</span>
                 <span class="amt">${value}</span>
             </div>`;
-        return `
-            <div class="analysis-card">
-                <div class="month-nav">
-                    <button class="month-arrow" data-action="month-prev" aria-label="前の月">‹</button>
-                    <div class="month-label">${escapeHtml(formatMonthLabel(vm))}の家賃精算</div>
-                    <button class="month-arrow" data-action="month-next" aria-label="次の月">›</button>
+
+        const rentPart = !configured ? `
+                <div class="balance-title" style="text-transform:none;">家賃の振込</div>
+                <div class="helper" style="margin-bottom:10px;">家賃のTatsu負担額とNetflix月額を設定すると、毎月の振込額を自動で計算します。</div>
+                <button class="btn-secondary" data-action="open-settings">⚙ 設定する</button>` : `
+                <div class="balance-title" style="margin-bottom:2px; text-transform:none;">家賃の振込（${who}）</div>
+                <div class="summary-amount">
+                    <span class="balance-headline">${escapeHtml(formatMoney(paid ? paid.amount : r.transfer, cur))}</span>
+                    ${paid
+                        ? `<span class="rent-status paid">✓ 支払い済み（${escapeHtml(formatDateShort(paid.date))}）</span>`
+                        : `<span class="rent-status unpaid">未払い</span>`}
                 </div>
-                <div class="balance-title" style="margin-bottom:2px; text-transform:none;">振込額（${who}）</div>
-                <div class="balance-headline">${escapeHtml(formatMoney(paid ? paid.amount : r.transfer, cur))}</div>
-                ${paid ? `
-                    <div class="rent-status paid">✓ 支払い済み（${escapeHtml(formatDateShort(paid.date))}）</div>
-                    ${paid.amount !== r.transfer ? `<div class="helper">記録後に金額が変わりました。今の計算では ${escapeHtml(formatMoney(r.transfer, cur))}（差額 ${escapeHtml(formatMoney(r.transfer - paid.amount, cur))}）</div>` : ''}
-                ` : `
-                    <div class="rent-status unpaid">未払い</div>
-                `}
-                <div class="balance-list">
-                    ${line(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
-                    ${line(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
-                    ${line(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
-                    ${line(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), '月額')}
-                </div>
-                <div class="helper" style="margin-top:8px;">家賃と電気・ガス・水道・Netflixは、この振込でまとめて精算します。</div>
+                ${paid && paid.amount !== r.transfer ? `<div class="helper">記録後に金額が変わりました。今の計算では ${escapeHtml(formatMoney(r.transfer, cur))}（差額 ${escapeHtml(formatMoney(r.transfer - paid.amount, cur))}）</div>` : ''}
                 ${paid
                     ? `<button class="btn-secondary" style="margin-top:10px;" data-action="rent-unpay" data-month="${escapeAttr(vm)}">支払い記録を取り消す</button>`
                     : `<button class="btn-primary" style="margin-top:10px;" data-action="rent-paid" data-month="${escapeAttr(vm)}">振り込んだ（記録する）</button>`}
                 ${others.length ? `
                     <div class="rent-others">
                         ${others.map(m => `<button class="rent-other" data-action="rent-goto" data-month="${escapeAttr(m)}">未払い：${escapeHtml(formatMonthLabel(m))}分 ${escapeHtml(formatMoney(computeRent(data, m).transfer, cur))} ›</button>`).join('')}
-                    </div>` : ''}
-            </div>`;
+                    </div>` : ''}`;
+
+        const splitPart = transfers.length ? `
+                <div class="balance-title" style="margin-bottom:2px; text-transform:none;">割り勘の精算（家賃以外）</div>
+                ${transfers.map(t => `
+                    <div class="summary-amount">
+                        <span class="summary-who">${escapeHtml(nameOf(data, t.from))} → ${escapeHtml(nameOf(data, t.to))}</span>
+                        <span class="summary-split">${escapeHtml(formatMoney(t.amount, cur))}</span>
+                    </div>`).join('')}
+                <button class="btn-secondary" style="margin-top:10px;" data-action="quick-settle">精算を記録</button>` : `
+                <div class="summary-amount">
+                    <span class="balance-title" style="margin:0; text-transform:none;">割り勘の精算（家賃以外）</span>
+                    <span class="rent-status paid">精算済み</span>
+                </div>`;
+
+        const breakdown = configured ? `
+                <div class="section-title">${escapeHtml(formatMonthLabel(vm))}の家賃の内訳</div>
+                <div class="balance-card">
+                    <div class="balance-list" style="margin-top:0;">
+                        ${row('🏠 家賃（Tatsu負担）', escapeHtml(formatMoney(r.base, cur)))}
+                        ${row(CAT_BY_KEY.electric.emoji + ' 電気', escapeHtml(formatMoney(r.sums.electric, cur)))}
+                        ${row(CAT_BY_KEY.gas.emoji + ' ガス', escapeHtml(formatMoney(r.sums.gas, cur)))}
+                        ${row(CAT_BY_KEY.water.emoji + ' 水道', escapeHtml(formatMoney(r.sums.water, cur)), r.sums.water === 0 ? '請求なし' : '')}
+                        ${row(CAT_BY_KEY.netflix.emoji + ' Netflix', escapeHtml(formatMoney(r.netflix, cur)), '月額')}
+                    </div>
+                    <div class="helper" style="margin-top:8px;">振込額 ＝ 家賃 −（電気＋ガス＋水道）の半分 ＋ Netflixの半分</div>
+                </div>` : '';
+
+        return `
+            <div class="balance-card summary-card">
+                <div class="month-nav">
+                    <button class="month-arrow" data-action="month-prev" aria-label="前の月">‹</button>
+                    <div class="month-label">${escapeHtml(formatMonthLabel(vm))}</div>
+                    <button class="month-arrow" data-action="month-next" aria-label="次の月">›</button>
+                </div>
+                ${rentPart}
+                <div class="summary-divider"></div>
+                ${splitPart}
+            </div>
+            ${breakdown}`;
     }
 
     function renderTemplatesQuick(data) {
@@ -2179,42 +2145,7 @@
     // ---- Tricount detail ----
     function renderTricount() {
         const data = state.currentData;
-        const myId = getMyId(data);
-        const { balances, transfers } = settlementPlan(data);
-
-        const myBalance = myId ? (balances[myId] || 0) : 0;
-        let headline, detail;
-        if (Math.abs(myBalance) < 0.01) {
-            headline = '精算済みです';
-            detail = (data.expenses || []).length === 0 ? 'まだ支払いはないよ' : '割り勘の差額はゼロ（家賃は上の振込で精算）';
-        } else if (myBalance > 0) {
-            headline = `+${formatMoney(myBalance, data.currency)}`;
-            detail = 'みんなからもらえる金額';
-        } else {
-            headline = `-${formatMoney(-myBalance, data.currency)}`;
-            detail = 'あなたが払う金額';
-        }
-
-        // Suggested transfers (settle up plan)
-        const transferRows = transfers.map(t => `
-            <div class="balance-row">
-                <span class="name">${escapeHtml(nameOf(data, t.from))} → ${escapeHtml(nameOf(data, t.to))}</span>
-                <span class="amt">${formatMoney(t.amount, data.currency)}</span>
-            </div>
-        `).join('');
-
-        // Per-participant balance breakdown
-        const balanceRows = (data.participants || []).map(p => {
-            const v = balances[p.id] || 0;
-            const sign = v > 0.01 ? 'pos' : (v < -0.01 ? 'neg' : '');
-            const prefix = v > 0.01 ? '+' : '';
-            return `
-                <div class="balance-row">
-                    <span class="name">${escapeHtml(p.name)}${p.id === myId ? ' (me)' : ''}</span>
-                    <span class="amt ${sign}">${Math.abs(v) < 0.01 ? formatMoney(0, data.currency) : prefix + formatMoney(v, data.currency)}</span>
-                </div>
-            `;
-        }).join('');
+        const { transfers } = settlementPlan(data);
 
         // Group expenses by date
         const allItems = [
@@ -2266,23 +2197,7 @@
                         <span class="sync-pill ${syncCls}"><span class="dot"></span>${escapeHtml(syncText)}</span>
                         <span style="font-size:12px; color: var(--text-secondary);">${(data.participants || []).length}人 · ${(data.expenses || []).length}件</span>
                     </div>
-                    ${renderRent(data)}
-
-                    <div class="balance-card">
-                        <div class="balance-title">割り勘の残高（家賃以外）</div>
-                        <div class="balance-headline" style="color:${myBalance > 0.01 ? 'var(--success)' : myBalance < -0.01 ? 'var(--danger)' : 'var(--text)'}">${escapeHtml(headline)}</div>
-                        <div class="balance-detail">${escapeHtml(detail)}</div>
-                        ${balanceRows ? `<div class="balance-list">${balanceRows}</div>` : ''}
-                        ${transferRows ? `
-                            <div style="margin-top:14px;">
-                                <div class="balance-title" style="margin-bottom:6px;">いちばんシンプルな精算</div>
-                                <div class="balance-list">${transferRows}</div>
-                                <button class="btn-secondary" style="margin-top:10px;" data-action="quick-settle">この内容で精算を記録</button>
-                            </div>
-                        ` : ''}
-                    </div>
-
-                    ${renderAnalysis(data)}
+                    ${renderSummary(data, transfers)}
 
                     ${renderTemplatesQuick(data)}
 
